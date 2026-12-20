@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- Preview + overlays share the preview's exact size -->
+    <FrameLayout
+        android:id="@+id/previewBox"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center">
+
+        <com.example.frameline.AutoFitTextureView
+            android:id="@+id/texture"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.example.frameline.ZebraView
+            android:id="@+id/zebraView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.example.frameline.GuidesView
+            android:id="@+id/guidesView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.example.frameline.LevelView
+            android:id="@+id/levelView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <View
+            android:id="@+id/focusRing"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:background="@drawable/focus_ring"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Top status bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <TextView android:id="@+id/chipLens" style="@style/Chip" android:text="BACK" />
+        <TextView android:id="@+id/chipRes" style="@style/Chip" android:text="1080p" />
+        <TextView android:id="@+id/chipFps" style="@style/Chip" android:text="30 fps" />
+        <TextView android:id="@+id/chipCodec" style="@style/Chip" android:text="H.264 MP4" />
+
+        <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+        <TextView android:id="@+id/tvStorage" style="@style/Chip" android:text="-- GB" />
+        <TextView android:id="@+id/tvBattery" style="@style/Chip" android:text="--%" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvTimecode"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="52dp"
+        android:fontFamily="monospace"
+        android:shadowColor="#000000"
+        android:shadowRadius="4"
+        android:text="00:00:00:00"
+        android:textColor="#FFFFFF"
+        android:textSize="22sp"
+        android:textStyle="bold" />
+
+    <com.example.frameline.HistogramView
+        android:id="@+id/histView"
+        android:layout_width="110dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="52dp" />
+
+    <!-- Right strip: zebra, record, guides -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical|end"
+        android:layout_marginEnd="14dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <TextView android:id="@+id/chipZebra" style="@style/Chip" android:text="ZEBRA OFF" />
+
+        <View
+            android:id="@+id/btnRec"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:layout_margin="8dp"
+            android:background="@drawable/record_idle" />
+
+        <TextView android:id="@+id/chipGuides" style="@style/Chip" android:text="GUIDES OFF" />
+    </LinearLayout>
+
+    <!-- Bottom: slider panel + exposure chips -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:paddingBottom="6dp">
+
+        <LinearLayout
+            android:id="@+id/panelRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="90dp"
+            android:layout_marginEnd="110dp"
+            android:background="#B0000000"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/panelLabel"
+                android:layout_width="120dp"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/seek"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <TextView android:id="@+id/panelAuto" style="@style/Chip" android:text="AUTO" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <TextView android:id="@+id/chipEv" style="@style/Chip" android:text="EV 0.0" />
+            <TextView android:id="@+id/chipIso" style="@style/Chip" android:text="ISO AUTO" />
+            <TextView android:id="@+id/chipShutter" style="@style/Chip" android:text="SHUTTER AUTO" />
+            <TextView android:id="@+id/chipWb" style="@style/Chip" android:text="WB AUTO" />
+            <TextView android:id="@+id/chipFocus" style="@style/Chip" android:text="FOCUS AF" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
