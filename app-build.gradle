@@ -11,8 +11,8 @@ android {
         applicationId "com.example.frameline"
         minSdk 29          // Android 10
         targetSdk 34
-        versionCode 2
-        versionName "0.2"
+        versionCode 1
+        versionName "0.1"
     }
     buildTypes {
         release { minifyEnabled false }
@@ -24,7 +24,5 @@ android {
     kotlinOptions { jvmTarget = '17' }
 }
 
-dependencies {
-    // On-device person segmentation (model is bundled, works offline). Used for background blur.
-    implementation 'com.google.mlkit:segmentation-selfie:16.0.0-beta6'
-}
+// Intentionally no third-party dependencies: only the Android SDK (Camera2, MediaRecorder).
+dependencies { }
