@@ -26,6 +26,11 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <com.example.frameline.FaceBoxView
+            android:id="@+id/faceView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
         <com.example.frameline.LevelView
             android:id="@+id/levelView"
             android:layout_width="match_parent"
@@ -55,8 +60,15 @@
 
         <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
 
+        <TextView android:id="@+id/chipTorch" style="@style/Chip" android:text="🔦 OFF" />
         <TextView android:id="@+id/tvStorage" style="@style/Chip" android:text="-- GB" />
         <TextView android:id="@+id/tvBattery" style="@style/Chip" android:text="--%" />
+        <TextView
+            android:id="@+id/chipGear"
+            style="@style/Chip"
+            android:minWidth="40dp"
+            android:text="⚙"
+            android:textSize="20sp" />
     </LinearLayout>
 
     <TextView
@@ -73,15 +85,41 @@
         android:textSize="22sp"
         android:textStyle="bold" />
 
-    <com.example.frameline.HistogramView
-        android:id="@+id/histView"
-        android:layout_width="110dp"
-        android:layout_height="48dp"
+    <!-- Left column: histogram, sound meter, portrait, lock -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:layout_gravity="top|start"
         android:layout_marginStart="16dp"
-        android:layout_marginTop="52dp" />
+        android:layout_marginTop="52dp"
+        android:orientation="vertical">
 
-    <!-- Right strip: zebra, record, guides -->
+        <com.example.frameline.HistogramView
+            android:id="@+id/histView"
+            android:layout_width="110dp"
+            android:layout_height="48dp" />
+
+        <com.example.frameline.AudioMeterView
+            android:id="@+id/meterView"
+            android:layout_width="110dp"
+            android:layout_height="26dp"
+            android:layout_marginTop="4dp" />
+
+        <TextView
+            android:id="@+id/chipPortrait"
+            style="@style/Chip"
+            android:layout_marginStart="0dp"
+            android:layout_marginTop="8dp"
+            android:text="PORTRAIT OFF" />
+
+        <TextView
+            android:id="@+id/chipLock"
+            style="@style/Chip"
+            android:layout_marginStart="0dp"
+            android:text="LOCK OFF" />
+    </LinearLayout>
+
+    <!-- Right strip: photo + record -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -90,7 +128,13 @@
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <TextView android:id="@+id/chipZebra" style="@style/Chip" android:text="ZEBRA OFF" />
+        <TextView
+            android:id="@+id/btnPhoto"
+            style="@style/Chip"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:text="📷"
+            android:textSize="24sp" />
 
         <View
             android:id="@+id/btnRec"
@@ -98,8 +142,6 @@
             android:layout_height="72dp"
             android:layout_margin="8dp"
             android:background="@drawable/record_idle" />
-
-        <TextView android:id="@+id/chipGuides" style="@style/Chip" android:text="GUIDES OFF" />
     </LinearLayout>
 
     <!-- Bottom: slider panel + exposure chips -->
@@ -114,7 +156,7 @@
             android:id="@+id/panelRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="90dp"
+            android:layout_marginStart="150dp"
             android:layout_marginEnd="110dp"
             android:background="#B0000000"
             android:gravity="center_vertical"
@@ -153,4 +195,73 @@
             <TextView android:id="@+id/chipFocus" style="@style/Chip" android:text="FOCUS AF" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Settings sheet (opened by the gear) -->
+    <FrameLayout
+        android:id="@+id/settingsSheet"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC000000"
+        android:clickable="true"
+        android:visibility="gone">
+
+        <ScrollView
+            android:layout_width="420dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#F0161B22"
+                android:clickable="true"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_margin="4dp"
+                    android:text="⚙  Settings"
+                    android:textColor="#FFFFFF"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView android:id="@+id/setMic" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="MIC: AUTO" />
+                <TextView android:id="@+id/setFace" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="FACE TRACKING ON" />
+                <TextView android:id="@+id/setMeter" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="SOUND METER ON" />
+                <TextView android:id="@+id/chipZebra" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="ZEBRA OFF" />
+                <TextView android:id="@+id/chipGuides" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="GUIDES OFF" />
+
+                <TextView
+                    android:id="@+id/setBlurLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_margin="6dp"
+                    android:text="Background blur strength"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <SeekBar
+                    android:id="@+id/setBlur"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="60" />
+
+                <TextView android:id="@+id/setFlip" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="FLIP PORTRAIT VIEW OFF" />
+                <TextView android:id="@+id/setClose" style="@style/Chip"
+                    android:layout_width="match_parent" android:text="CLOSE" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 </FrameLayout>

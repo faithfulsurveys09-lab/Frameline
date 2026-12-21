@@ -7,7 +7,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
@@ -19,8 +21,17 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.Face
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.display.DisplayManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.ImageReader
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.BatteryManager
@@ -42,6 +53,7 @@ import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,6 +61,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -63,16 +76,23 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var texture: AutoFitTextureView
     private lateinit var zebraView: ZebraView
     private lateinit var guidesView: GuidesView
+    private lateinit var faceView: FaceBoxView
     private lateinit var levelView: LevelView
     private lateinit var histView: HistogramView
+    private lateinit var meterView: AudioMeterView
     private lateinit var focusRing: View
     private lateinit var btnRec: View
+    private lateinit var btnPhoto: TextView
     private lateinit var tvTimecode: TextView
     private lateinit var tvStorage: TextView
     private lateinit var tvBattery: TextView
     private lateinit var chipLens: TextView
     private lateinit var chipRes: TextView
     private lateinit var chipFps: TextView
+    private lateinit var chipTorch: TextView
+    private lateinit var chipGear: TextView
+    private lateinit var chipPortrait: TextView
+    private lateinit var chipLock: TextView
     private lateinit var chipZebra: TextView
     private lateinit var chipGuides: TextView
     private lateinit var chipEv: TextView
@@ -84,10 +104,18 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var panelLabel: TextView
     private lateinit var panelAuto: TextView
     private lateinit var seek: SeekBar
+    private lateinit var settingsSheet: View
+    private lateinit var setMic: TextView
+    private lateinit var setFace: TextView
+    private lateinit var setMeter: TextView
+    private lateinit var setFlip: TextView
+    private lateinit var setClose: TextView
+    private lateinit var setBlur: SeekBar
 
     // ---- camera plumbing
     private val cameraManager by lazy { getSystemService(Context.CAMERA_SERVICE) as CameraManager }
     private val sensorManager by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager }
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private var cameraIds: List<String> = emptyList()
     private var cameraIndex = 0
     private var chars: CameraCharacteristics? = null
@@ -97,11 +125,13 @@ class MainActivity : Activity(), SensorEventListener {
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private val ui = Handler(Looper.getMainLooper())
+    private val reqLock = Any()
 
     // ---- capabilities of the current camera
     private var previewSize = Size(1280, 720)
     private var videoSizes: List<Size> = emptyList()
     private var resIndex = 0
+    private var photoSize = Size(1920, 1080)
     private var fpsOptions: List<Int> = listOf(30)
     private var fpsIndex = 0
     private var fpsRanges: Array<Range<Int>> = emptyArray()
@@ -114,6 +144,12 @@ class MainActivity : Activity(), SensorEventListener {
     private var evMin = 0
     private var evMax = 0
     private var evStep = 0f
+    private var flashAvailable = false
+    private var faceModes: IntArray = IntArray(0)
+    private var maxAfRegions = 0
+    private var maxAeRegions = 0
+    private var aeLockAvail = false
+    private var awbLockAvail = false
     private var wbModes: List<Int> = listOf(CaptureRequest.CONTROL_AWB_MODE_AUTO)
     private var wbLabels: List<String> = listOf("AUTO")
     private var shutterList: List<Int> = listOf(60)
@@ -129,6 +165,29 @@ class MainActivity : Activity(), SensorEventListener {
     private var afRegion: MeteringRectangle? = null
     private var active = Control.EV
     private var showZebra = false
+    private var faceTrack = true
+    private var showMeter = true
+    private var torchOn = false
+    private var portraitOn = false
+    private var lockOn = false
+    private var blurStrength = 60
+    private var flipPortrait = false
+    private var micIndex = 0
+    private var micDevices: List<AudioDeviceInfo> = emptyList()
+
+    // ---- face / lock state
+    @Volatile private var latestNorm: List<RectF> = emptyList()
+    private var lockCx = 0.5f
+    private var lockCy = 0.5f
+    private var lockRx = 0.2f
+    private var lastFaceUi = 0L
+    private var lastFaceAf = 0L
+    private var tapAfAt = 0L
+
+    // ---- portrait (GL) pipeline and stills
+    private var renderer: PortraitRenderer? = null
+    @Volatile private var glActive = false
+    private var jpegReader: ImageReader? = null
 
     // ---- recording
     private var recorder: MediaRecorder? = null
@@ -136,6 +195,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var recordStart = 0L
     private var pfd: ParcelFileDescriptor? = null
     private var outUri: Uri? = null
+
+    // ---- sound meter
+    @Volatile private var meterRun = false
+    private var meterThread: Thread? = null
 
     // ---- analysis (histogram / zebra)
     private val aw = 96
@@ -179,10 +242,13 @@ class MainActivity : Activity(), SensorEventListener {
         }
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
             .registerDisplayListener(displayListener, ui)
+        audioManager.registerAudioDeviceCallback(audioCb, ui)
+        refreshMics()
         if (!hasPermissions()) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 1)
-        } else if (texture.isAvailable) {
-            openCamera()
+        } else {
+            if (texture.isAvailable) openCamera()
+            startMeter()
         }
         ui.post(analysisRunnable)
         ui.post(housekeepingRunnable)
@@ -192,11 +258,14 @@ class MainActivity : Activity(), SensorEventListener {
         ui.removeCallbacks(analysisRunnable)
         ui.removeCallbacks(housekeepingRunnable)
         ui.removeCallbacks(timecodeRunnable)
+        ui.removeCallbacks(recMeterRunnable)
+        stopMeter()
         if (recording) stopRecording(restartPreview = false)
         closeCamera()
         stopBackground()
         sensorManager.unregisterListener(this)
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener)
+        try { audioManager.unregisterAudioDeviceCallback(audioCb) } catch (_: Exception) {}
         super.onPause()
     }
 
@@ -204,15 +273,20 @@ class MainActivity : Activity(), SensorEventListener {
         if (hasPermissions() && texture.isAvailable) openCamera()
         else if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             toast("Camera permission is required")
+        startMeter()
     }
 
     private fun hasPermissions() =
         checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    @Suppress("DEPRECATION")
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) {}
         override fun onDisplayRemoved(id: Int) {}
-        override fun onDisplayChanged(id: Int) { configureTransform() }
+        override fun onDisplayChanged(id: Int) {
+            renderer?.rotation = windowManager.defaultDisplay.rotation
+            configureTransform()
+        }
     }
 
     private fun startBackground() {
@@ -235,16 +309,23 @@ class MainActivity : Activity(), SensorEventListener {
         texture = findViewById(R.id.texture)
         zebraView = findViewById(R.id.zebraView)
         guidesView = findViewById(R.id.guidesView)
+        faceView = findViewById(R.id.faceView)
         levelView = findViewById(R.id.levelView)
         histView = findViewById(R.id.histView)
+        meterView = findViewById(R.id.meterView)
         focusRing = findViewById(R.id.focusRing)
         btnRec = findViewById(R.id.btnRec)
+        btnPhoto = findViewById(R.id.btnPhoto)
         tvTimecode = findViewById(R.id.tvTimecode)
         tvStorage = findViewById(R.id.tvStorage)
         tvBattery = findViewById(R.id.tvBattery)
         chipLens = findViewById(R.id.chipLens)
         chipRes = findViewById(R.id.chipRes)
         chipFps = findViewById(R.id.chipFps)
+        chipTorch = findViewById(R.id.chipTorch)
+        chipGear = findViewById(R.id.chipGear)
+        chipPortrait = findViewById(R.id.chipPortrait)
+        chipLock = findViewById(R.id.chipLock)
         chipZebra = findViewById(R.id.chipZebra)
         chipGuides = findViewById(R.id.chipGuides)
         chipEv = findViewById(R.id.chipEv)
@@ -256,11 +337,19 @@ class MainActivity : Activity(), SensorEventListener {
         panelLabel = findViewById(R.id.panelLabel)
         panelAuto = findViewById(R.id.panelAuto)
         seek = findViewById(R.id.seek)
+        settingsSheet = findViewById(R.id.settingsSheet)
+        setMic = findViewById(R.id.setMic)
+        setFace = findViewById(R.id.setFace)
+        setMeter = findViewById(R.id.setMeter)
+        setFlip = findViewById(R.id.setFlip)
+        setClose = findViewById(R.id.setClose)
+        setBlur = findViewById(R.id.setBlur)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupClicks() {
         btnRec.setOnClickListener { if (recording) stopRecording(true) else startRecording() }
+        btnPhoto.setOnClickListener { takePhoto() }
 
         chipLens.setOnClickListener {
             if (recording) return@setOnClickListener toast("Stop recording first")
@@ -281,6 +370,18 @@ class MainActivity : Activity(), SensorEventListener {
             rebuildShutterList()
             updateRepeating(); refreshHud()
         }
+        chipTorch.setOnClickListener {
+            if (!flashAvailable) return@setOnClickListener toast("This camera has no flash/torch")
+            torchOn = !torchOn
+            updateRepeating(); refreshHud()
+        }
+        chipGear.setOnClickListener {
+            settingsSheet.visibility = if (settingsSheet.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            refreshHud()
+        }
+        chipPortrait.setOnClickListener { togglePortrait() }
+        chipLock.setOnClickListener { toggleLock() }
+
         chipZebra.setOnClickListener {
             showZebra = !showZebra
             if (!showZebra) zebraView.setData(0, 0, null)
@@ -290,6 +391,42 @@ class MainActivity : Activity(), SensorEventListener {
             guidesView.mode = (guidesView.mode + 1) % 4
             refreshHud()
         }
+
+        // settings sheet
+        setClose.setOnClickListener { settingsSheet.visibility = View.GONE }
+        settingsSheet.setOnClickListener { settingsSheet.visibility = View.GONE }
+        setMic.setOnClickListener {
+            if (recording) return@setOnClickListener toast("Stop recording first")
+            micIndex = (micIndex + 1) % (micDevices.size + 1)
+            refreshHud()
+            restartMeter()
+        }
+        setFace.setOnClickListener {
+            faceTrack = !faceTrack
+            if (!faceTrack) { latestNorm = emptyList(); faceView.setFaces(emptyList(), -1) }
+            else if (faceModes.none { it != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF })
+                toast("This camera doesn't report faces")
+            updateRepeating(); refreshHud()
+        }
+        setMeter.setOnClickListener {
+            showMeter = !showMeter
+            meterView.visibility = if (showMeter) View.VISIBLE else View.INVISIBLE
+            if (showMeter) startMeter() else stopMeter()
+            refreshHud()
+        }
+        setFlip.setOnClickListener {
+            flipPortrait = !flipPortrait
+            renderer?.flip = flipPortrait
+            refreshHud()
+        }
+        setBlur.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                blurStrength = p
+                renderer?.blur = blurAmount()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) {}
+            override fun onStopTrackingTouch(sb: SeekBar) {}
+        })
 
         chipEv.setOnClickListener { showPanel(Control.EV) }
         chipIso.setOnClickListener { manualOrToast(Control.ISO) }
@@ -330,6 +467,8 @@ class MainActivity : Activity(), SensorEventListener {
             true
         }
     }
+
+    private fun blurAmount() = 0.004f + blurStrength / 100f * 0.028f
 
     private fun manualOrToast(c: Control) {
         if (!hasManualSensor) {
@@ -383,6 +522,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun focusText(): String =
         if (focusDiopter <= 0.01f) "MF ∞" else "MF %.2fm".format(1f / focusDiopter)
 
+    private fun onOff(b: Boolean) = if (b) "ON" else "OFF"
+
     private fun refreshHud() {
         val c = chars
         chipLens.text = lensLabel(c)
@@ -393,14 +534,24 @@ class MainActivity : Activity(), SensorEventListener {
         chipShutter.text = if (manualExposure) shutterText() else "SHUTTER AUTO"
         chipWb.text = "WB ${wbLabels.getOrElse(wbIndex) { "AUTO" }}"
         chipFocus.text = if (manualFocus) focusText() else "FOCUS AF"
-        chipZebra.text = if (showZebra) "ZEBRA ON" else "ZEBRA OFF"
+        chipZebra.text = "ZEBRA " + onOff(showZebra)
         chipGuides.text = "GUIDES ${guidesView.label()}"
+        chipTorch.text = "🔦 " + onOff(torchOn)
+        chipPortrait.text = "PORTRAIT " + onOff(portraitOn)
+        chipLock.text = "LOCK " + onOff(lockOn)
+        setFace.text = "FACE TRACKING " + onOff(faceTrack)
+        setMeter.text = "SOUND METER " + onOff(showMeter)
+        setFlip.text = "FLIP PORTRAIT VIEW " + onOff(flipPortrait)
+        setMic.text = "MIC: " + micName()
 
         val panelOn = panelRow.visibility == View.VISIBLE
-        fun mark(v: TextView, ctl: Control) =
-            v.setBackgroundResource(if (panelOn && active == ctl) R.drawable.chip_bg_active else R.drawable.chip_bg)
-        mark(chipEv, Control.EV); mark(chipIso, Control.ISO); mark(chipShutter, Control.SHUTTER)
-        mark(chipWb, Control.WB); mark(chipFocus, Control.FOCUS)
+        fun mark(v: TextView, on: Boolean) =
+            v.setBackgroundResource(if (on) R.drawable.chip_bg_active else R.drawable.chip_bg)
+        mark(chipEv, panelOn && active == Control.EV); mark(chipIso, panelOn && active == Control.ISO)
+        mark(chipShutter, panelOn && active == Control.SHUTTER); mark(chipWb, panelOn && active == Control.WB)
+        mark(chipFocus, panelOn && active == Control.FOCUS)
+        mark(chipTorch, torchOn); mark(chipPortrait, portraitOn); mark(chipLock, lockOn)
+        mark(chipGear, settingsSheet.visibility == View.VISIBLE)
     }
 
     private fun lensLabel(c: CameraCharacteristics?): String {
@@ -412,7 +563,7 @@ class MainActivity : Activity(), SensorEventListener {
         return (if (front) "FRONT" else "BACK") + (eq?.let { " ${it}mm" } ?: "")
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) = runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
 
     // =====================================================================
     // Camera discovery / capabilities
@@ -454,6 +605,14 @@ class MainActivity : Activity(), SensorEventListener {
             .maxByOrNull { it.width } ?: prev.filter { it.width <= 1280 }.maxByOrNull { it.width * it.height }
                     ?: prev.minByOrNull { it.width * it.height }!!
 
+        // Still photos: biggest 16:9 up to about 12 MP (keeps memory sane on budget phones)
+        val jp = map.getOutputSizes(ImageFormat.JPEG)?.toList() ?: emptyList()
+        val limit = 12_600_000L
+        fun area(s: Size) = s.width.toLong() * s.height
+        photoSize = jp.filter { area(it) <= limit && it.width * 9 == it.height * 16 }.maxByOrNull { area(it) }
+            ?: jp.filter { area(it) <= limit }.maxByOrNull { area(it) }
+                    ?: jp.minByOrNull { area(it) } ?: Size(1920, 1080)
+
         // Frame rates
         fpsRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: arrayOf(Range(15, 30))
         val opts = listOf(24, 25, 30, 60).filter { f -> fpsRanges.any { it.upper == f } }
@@ -468,6 +627,14 @@ class MainActivity : Activity(), SensorEventListener {
         minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)?.let { evMin = it.lower; evMax = it.upper }
         evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+
+        // Flash, faces, regions, locks
+        flashAvailable = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        faceModes = c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: IntArray(0)
+        maxAfRegions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        maxAeRegions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        aeLockAvail = c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+        awbLockAvail = c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
 
         // White balance presets the camera actually supports
         val avail = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: intArrayOf(CaptureRequest.CONTROL_AWB_MODE_AUTO)
@@ -484,6 +651,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         // Reset per-camera state
         manualExposure = false; manualFocus = false; ev = 0; wbIndex = 0; afRegion = null
+        torchOn = false; lockOn = false
         iso = 200.coerceIn(isoMin, max(isoMin, isoMax))
         focusDiopter = 0f
         rebuildShutterList()
@@ -528,7 +696,7 @@ class MainActivity : Activity(), SensorEventListener {
                 override fun onDisconnected(d: CameraDevice) { d.close(); device = null }
                 override fun onError(d: CameraDevice, error: Int) {
                     d.close(); device = null
-                    ui.post { toast("Camera error $error") }
+                    toast("Camera error $error")
                 }
             }, bgHandler)
         } catch (e: Exception) {
@@ -536,22 +704,100 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    private fun closeCamera() {
+    private fun closeSession() {
+        try { session?.stopRepeating() } catch (_: Exception) {}
         try { session?.close() } catch (_: Exception) {}
+        session = null
+    }
+
+    private fun closeCamera() {
+        closeSession()
         try { device?.close() } catch (_: Exception) {}
-        session = null; device = null; builder = null
+        device = null; builder = null
+        if (glActive) { try { Thread.sleep(150) } catch (_: InterruptedException) {} }
+        stopGl()
+        try { jpegReader?.close() } catch (_: Exception) {}
+        jpegReader = null
         try { recorder?.release() } catch (_: Exception) {}
         recorder = null
     }
 
-    @Suppress("DEPRECATION")
+    private fun stopGl() {
+        try { renderer?.release() } catch (_: Exception) {}
+        renderer = null
+        glActive = false
+    }
+
+    /** Starts the GL pipeline if needed. Returns false if it can't run on this phone. */
+    private fun startGlIfNeeded(st: SurfaceTexture): Boolean {
+        if (glActive && renderer != null) return true
+        return try {
+            val r = PortraitRenderer(previewSize.width, previewSize.height)
+            r.flip = flipPortrait
+            r.blur = blurAmount()
+            @Suppress("DEPRECATION")
+            val rot = windowManager.defaultDisplay.rotation
+            try {
+                r.start(st, previewSize.width, previewSize.height, rot)
+            } catch (t: Throwable) {
+                try { r.release() } catch (_: Throwable) {}
+                throw t
+            }
+            renderer = r
+            glActive = true
+            r.setLock(lockOn, lockCx, lockCy, lockRx)
+            ui.post { configureTransform() }
+            true
+        } catch (t: Throwable) {
+            renderer = null
+            glActive = false
+            false
+        }
+    }
+
+    private fun ensureJpegReader() {
+        if (jpegReader != null) return
+        val r = ImageReader.newInstance(photoSize.width, photoSize.height, ImageFormat.JPEG, 2)
+        r.setOnImageAvailableListener({ reader ->
+            val img = reader.acquireLatestImage()
+            if (img != null) {
+                try {
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    savePhoto { it.write(bytes) }
+                } finally { img.close() }
+            }
+        }, bgHandler)
+        jpegReader = r
+    }
+
     private fun startSession(withRecorder: Boolean) {
         val d = device ?: return
         val st = texture.surfaceTexture ?: return
-        st.setDefaultBufferSize(previewSize.width, previewSize.height)
-        val targets = mutableListOf(Surface(st))
-        if (withRecorder) targets.add(recorder!!.surface)
+        val targets = mutableListOf<Surface>()
+
+        if (portraitOn && !withRecorder) {
+            if (!startGlIfNeeded(st)) {
+                portraitOn = false
+                toast("Background blur isn't available on this phone")
+                runOnUiThread { refreshHud() }
+            }
+        }
+
+        if (portraitOn && glActive) {
+            targets.add(renderer!!.inputSurface)
+        } else {
+            if (glActive) stopGl()
+            st.setDefaultBufferSize(previewSize.width, previewSize.height)
+            targets.add(Surface(st))
+            if (withRecorder) targets.add(recorder!!.surface)
+            else { ensureJpegReader(); targets.add(jpegReader!!.surface) }
+        }
+        runOnUiThread { configureTransform() }
+
         try {
+            @Suppress("DEPRECATION")
             d.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     if (device == null) return
@@ -560,10 +806,11 @@ class MainActivity : Activity(), SensorEventListener {
                         val b = d.createCaptureRequest(
                             if (withRecorder) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
                         targets.forEach { b.addTarget(it) }
-                        builder = b
-                        applySettings(b)
-                        s.setRepeatingRequest(b.build(), null, bgHandler)
-                        ui.post { configureTransform() }
+                        synchronized(reqLock) {
+                            builder = b
+                            applySettings(b)
+                            s.setRepeatingRequest(b.build(), faceCallback, bgHandler)
+                        }
                         if (withRecorder) runOnUiThread {
                             try {
                                 recorder?.start()
@@ -576,11 +823,13 @@ class MainActivity : Activity(), SensorEventListener {
                             }
                         }
                     } catch (e: Exception) {
-                        ui.post { toast("Session failed: ${e.message}"); if (withRecorder) abortRecording() }
+                        toast("Session failed: ${e.message}")
+                        if (withRecorder) runOnUiThread { abortRecording() }
                     }
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    ui.post { toast("Camera configuration failed"); if (withRecorder) abortRecording() }
+                    toast("Camera configuration failed")
+                    if (withRecorder) runOnUiThread { abortRecording() }
                 }
             }, bgHandler)
         } catch (e: Exception) {
@@ -604,9 +853,11 @@ class MainActivity : Activity(), SensorEventListener {
         } else {
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
+            if (lockOn && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
 
         b.set(CaptureRequest.CONTROL_AWB_MODE, wbModes.getOrElse(wbIndex) { CaptureRequest.CONTROL_AWB_MODE_AUTO })
+        if (lockOn && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
 
         if (manualFocus && minFocus > 0f) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -620,27 +871,143 @@ class MainActivity : Activity(), SensorEventListener {
                     b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
             }
             afRegion?.let {
-                if ((c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0)
-                    b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
+                if (maxAfRegions > 0) b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
+                if (maxAeRegions > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it))
             }
         }
+
+        b.set(CaptureRequest.FLASH_MODE,
+            if (torchOn && flashAvailable) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+
+        if (faceTrack && faceModes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE))
+            b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE)
     }
 
     private fun updateRepeating() {
-        val b = builder ?: return
-        try {
-            applySettings(b)
-            session?.setRepeatingRequest(b.build(), null, bgHandler)
-        } catch (_: Exception) {}
+        synchronized(reqLock) {
+            val b = builder ?: return
+            try {
+                applySettings(b)
+                session?.setRepeatingRequest(b.build(), faceCallback, bgHandler)
+            } catch (_: Exception) {}
+        }
     }
 
+    // ---- sensor <-> view coordinate helpers
+
+    @Suppress("DEPRECATION")
+    private fun needsInvert(): Boolean {
+        val so = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val rot = windowManager.defaultDisplay.rotation
+        return (so == 270) != (rot == Surface.ROTATION_270)
+    }
+
+    private fun toView(b: Rect, arr: Rect): RectF {
+        var l = (b.left - arr.left).toFloat() / arr.width()
+        var t = (b.top - arr.top).toFloat() / arr.height()
+        var r = (b.right - arr.left).toFloat() / arr.width()
+        var bt = (b.bottom - arr.top).toFloat() / arr.height()
+        if (needsInvert()) {
+            val nl = 1 - r; val nr = 1 - l; val nt = 1 - bt; val nb = 1 - t
+            l = nl; r = nr; t = nt; bt = nb
+        }
+        return RectF(l.coerceIn(0f, 1f), t.coerceIn(0f, 1f), r.coerceIn(0f, 1f), bt.coerceIn(0f, 1f))
+    }
+
+    // ---- face tracking
+
+    private val faceCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (!faceTrack) return
+            val faces = result.get(CaptureResult.STATISTICS_FACES) ?: return
+            handleFaces(faces)
+        }
+    }
+
+    private fun handleFaces(faces: Array<Face>) {
+        val arr = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val good = faces.filter { it.score >= 50 }
+            .sortedByDescending { it.bounds.width() * it.bounds.height() }
+        val norm = good.map { toView(it.bounds, arr) }
+        latestNorm = norm
+
+        var lockedIdx = -1
+        if (lockOn && norm.isNotEmpty()) {
+            var best = -1
+            var bd = Float.MAX_VALUE
+            for ((i, r) in norm.withIndex()) {
+                val dx = r.centerX() - lockCx
+                val dy = r.centerY() - lockCy
+                val dd = dx * dx + dy * dy
+                if (dd < bd) { bd = dd; best = i }
+            }
+            if (best >= 0 && bd < 0.09f) {
+                lockedIdx = best
+                val r = norm[best]
+                lockCx += (r.centerX() - lockCx) * 0.5f
+                lockCy += (r.centerY() - lockCy) * 0.5f
+                lockRx += (max(r.width() * 2.4f, 0.08f) - lockRx) * 0.3f
+                renderer?.setLock(true, lockCx, lockCy, lockRx)
+            }
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (!manualFocus && maxAfRegions > 0 && good.isNotEmpty()
+            && now - tapAfAt > 4000 && now - lastFaceAf > 500) {
+            val target = if (lockOn && lockedIdx >= 0) good[lockedIdx] else good[0]
+            lastFaceAf = now
+            afRegion = MeteringRectangle(target.bounds, MeteringRectangle.METERING_WEIGHT_MAX - 1)
+            updateRepeating()
+        }
+
+        if (now - lastFaceUi > 80) {
+            lastFaceUi = now
+            ui.post { faceView.setFaces(norm, lockedIdx) }
+        }
+    }
+
+    // ---- lock
+
+    private fun toggleLock() {
+        if (!lockOn) {
+            val n = latestNorm
+            if (faceTrack && n.isNotEmpty()) {
+                val r = n[0]
+                lockCx = r.centerX(); lockCy = r.centerY(); lockRx = max(r.width() * 2.4f, 0.08f)
+            } else {
+                lockCx = 0.5f; lockCy = 0.5f; lockRx = 0.22f
+                toast("No face found: locked to the centre")
+            }
+            lockOn = true
+        } else {
+            lockOn = false
+        }
+        renderer?.setLock(lockOn, lockCx, lockCy, lockRx)
+        updateRepeating(); refreshHud()
+    }
+
+    // ---- portrait toggle
+
+    private fun togglePortrait() {
+        if (recording) return toast("Stop recording first")
+        portraitOn = !portraitOn
+        refreshHud()
+        bgHandler?.post {
+            closeSession()
+            // Closing a session is asynchronous: give the camera time to let go of the preview
+            // surface before OpenGL (or the camera itself) connects to it again.
+            try { Thread.sleep(300) } catch (_: InterruptedException) {}
+            if (!portraitOn) stopGl()
+            startSession(false)
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun tapToFocus(x: Float, y: Float, w: Int, h: Int) {
         val c = chars ?: return
-        val b = builder ?: return
-        val rot = windowManager.defaultDisplay.rotation
         var nx = (x / w).coerceIn(0f, 1f)
         var ny = (y / h).coerceIn(0f, 1f)
-        if (rot == Surface.ROTATION_270) { nx = 1 - nx; ny = 1 - ny }
+        if (needsInvert()) { nx = 1 - nx; ny = 1 - ny }
         val arr = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val half = (min(arr.width(), arr.height()) * 0.06f).toInt()
         val cx = (nx * arr.width()).toInt(); val cy = (ny * arr.height()).toInt()
@@ -649,14 +1016,19 @@ class MainActivity : Activity(), SensorEventListener {
         afRegion = MeteringRectangle(l, t, min(half * 2, arr.width() - l), min(half * 2, arr.height() - t),
             MeteringRectangle.METERING_WEIGHT_MAX - 1)
         manualFocus = false
-        try {
-            applySettings(b)
-            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-            session?.capture(b.build(), null, bgHandler)
-            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-            session?.setRepeatingRequest(b.build(), null, bgHandler)
-        } catch (_: Exception) {}
-        // focus ring
+        tapAfAt = SystemClock.uptimeMillis()
+        synchronized(reqLock) {
+            val b = builder
+            if (b != null) {
+                try {
+                    applySettings(b)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    session?.capture(b.build(), null, bgHandler)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                    session?.setRepeatingRequest(b.build(), faceCallback, bgHandler)
+                } catch (_: Exception) {}
+            }
+        }
         val ringSize = focusRing.layoutParams.width
         focusRing.translationX = x - ringSize / 2f
         focusRing.translationY = y - ringSize / 2f
@@ -674,10 +1046,11 @@ class MainActivity : Activity(), SensorEventListener {
     private fun configureTransform() {
         val w = texture.width.toFloat(); val h = texture.height.toFloat()
         if (w == 0f || h == 0f) return
+        if (glActive) { texture.setTransform(Matrix()); return }
         val rotation = windowManager.defaultDisplay.rotation
         val m = Matrix()
-        val viewRect = RectF(0f, 0f, w, h)
-        val bufferRect = RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
+        val viewRect = android.graphics.RectF(0f, 0f, w, h)
+        val bufferRect = android.graphics.RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
         val cx = viewRect.centerX(); val cy = viewRect.centerY()
         if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
             bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
@@ -692,6 +1065,71 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     // =====================================================================
+    // Photos
+    // =====================================================================
+
+    @Suppress("DEPRECATION")
+    private fun orientationHint(): Int {
+        val c = chars ?: return 0
+        val sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val deg = when (windowManager.defaultDisplay.rotation) {
+            Surface.ROTATION_0 -> 0; Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; else -> 270
+        }
+        val front = c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        return if (front) (sensorOrientation + deg) % 360 else (sensorOrientation - deg + 360) % 360
+    }
+
+    private fun takePhoto() {
+        val d = device ?: return
+        previewBox.alpha = 0.3f
+        ui.postDelayed({ previewBox.alpha = 1f }, 90)
+
+        if (glActive) {
+            renderer?.takeSnapshot { bmp ->
+                if (bmp != null) bgHandler?.post { savePhoto { os -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, os) } }
+            }
+            return
+        }
+        val s = session
+        if (recording || s == null || jpegReader == null) {
+            // Grab the current preview frame instead (lower resolution, but works while recording)
+            val bmp = texture.bitmap ?: return
+            bgHandler?.post { savePhoto { os -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, os) } }
+            return
+        }
+        try {
+            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            b.addTarget(jpegReader!!.surface)
+            applySettings(b)
+            b.set(CaptureRequest.JPEG_ORIENTATION, orientationHint())
+            b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+            s.capture(b.build(), null, bgHandler)
+        } catch (e: Exception) {
+            toast("Photo failed: ${e.message}")
+        }
+    }
+
+    private fun savePhoto(write: (OutputStream) -> Unit) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val v = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "FRL_$stamp.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Frameline")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return
+        try {
+            contentResolver.openOutputStream(uri)?.use { write(it) }
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            contentResolver.update(uri, done, null, null)
+            toast("Photo saved to Pictures/Frameline")
+        } catch (e: Exception) {
+            try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            toast("Could not save photo")
+        }
+    }
+
+    // =====================================================================
     // Recording
     // =====================================================================
 
@@ -701,10 +1139,8 @@ class MainActivity : Activity(), SensorEventListener {
         return if (fpsOptions[fpsIndex] > 30) (base * 1.5).toInt() else base
     }
 
-    @Suppress("DEPRECATION")
     private fun prepareRecorder() {
         val size = videoSizes[resIndex]
-        val c = chars!!
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "FRL_$stamp.mp4")
@@ -718,8 +1154,12 @@ class MainActivity : Activity(), SensorEventListener {
         pfd = contentResolver.openFileDescriptor(uri, "w")
 
         val audio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        @Suppress("DEPRECATION")
         val r = MediaRecorder()
-        if (audio) r.setAudioSource(MediaRecorder.AudioSource.MIC)
+        if (audio) {
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            effectiveMic()?.let { r.setPreferredDevice(it) }
+        }
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         r.setOutputFile(pfd!!.fileDescriptor)
@@ -732,62 +1172,82 @@ class MainActivity : Activity(), SensorEventListener {
             r.setAudioEncodingBitRate(128_000)
             r.setAudioSamplingRate(48_000)
         }
-        val sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val deg = when (windowManager.defaultDisplay.rotation) {
-            Surface.ROTATION_0 -> 0; Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; else -> 270
-        }
-        val front = c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        r.setOrientationHint(if (front) (sensorOrientation + deg) % 360 else (sensorOrientation - deg + 360) % 360)
+        // The blur pipeline already outputs upright frames; the direct path needs the hint.
+        r.setOrientationHint(if (glActive) 0 else orientationHint())
         r.prepare()
         recorder = r
     }
 
     private fun startRecording() {
         if (device == null) return
+        stopMeter()
         try { prepareRecorder() } catch (e: Exception) {
             toast("Recorder setup failed: ${e.message}")
-            discardOutput(); return
+            discardOutput(); startMeter(); return
         }
-        try { session?.close() } catch (_: Exception) {}
-        session = null
-        startSession(true)
+        if (glActive && renderer != null) {
+            try {
+                recorder!!.start()
+            } catch (e: Exception) {
+                toast("Recorder failed: ${e.message}")
+                abortRecording(); return
+            }
+            val sz = videoSizes[resIndex]
+            renderer!!.setRecorderSurface(recorder!!.surface, sz.width, sz.height)
+            recording = true
+            recordStart = SystemClock.elapsedRealtime()
+            onRecordingStarted()
+        } else {
+            closeSession()
+            startSession(true)
+        }
     }
 
     private fun onRecordingStarted() {
         btnRec.setBackgroundResource(R.drawable.record_active)
         tvTimecode.setTextColor(0xFFE5484D.toInt())
         ui.post(timecodeRunnable)
+        ui.post(recMeterRunnable)
     }
 
     private fun stopRecording(restartPreview: Boolean) {
         val r = recorder ?: return
         recording = false
         ui.removeCallbacks(timecodeRunnable)
-        try { session?.stopRepeating(); session?.abortCaptures() } catch (_: Exception) {}
-        try { session?.close() } catch (_: Exception) {}
-        session = null
+        ui.removeCallbacks(recMeterRunnable)
         var ok = true
-        try { r.stop() } catch (_: RuntimeException) { ok = false }
+        if (glActive) {
+            renderer?.clearRecorderSurface()
+            try { r.stop() } catch (_: RuntimeException) { ok = false }
+        } else {
+            try { session?.stopRepeating(); session?.abortCaptures() } catch (_: Exception) {}
+            closeSession()
+            try { r.stop() } catch (_: RuntimeException) { ok = false }
+        }
         try { r.reset(); r.release() } catch (_: Exception) {}
         recorder = null
         if (ok) finalizeOutput() else { discardOutput(); toast("Clip too short, discarded") }
         btnRec.setBackgroundResource(R.drawable.record_idle)
         tvTimecode.setTextColor(0xFFFFFFFF.toInt())
         tvTimecode.text = "00:00:00:00"
-        if (restartPreview) startSession(false)
+        if (restartPreview) {
+            if (!glActive) startSession(false)
+            startMeter()
+        }
     }
 
     private fun abortRecording() {
         recording = false
         ui.removeCallbacks(timecodeRunnable)
+        ui.removeCallbacks(recMeterRunnable)
+        if (glActive) renderer?.clearRecorderSurface()
         try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
         recorder = null
         discardOutput()
         btnRec.setBackgroundResource(R.drawable.record_idle)
         tvTimecode.setTextColor(0xFFFFFFFF.toInt())
-        try { session?.close() } catch (_: Exception) {}
-        session = null
-        startSession(false)
+        if (!glActive) { closeSession(); startSession(false) }
+        startMeter()
     }
 
     private fun finalizeOutput() {
@@ -805,6 +1265,118 @@ class MainActivity : Activity(), SensorEventListener {
         pfd = null
         outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
         outUri = null
+    }
+
+    // =====================================================================
+    // Microphones (phone, 3.5mm headset mic, USB-C) and the sound meter
+    // =====================================================================
+
+    private fun isExternalMic(d: AudioDeviceInfo) =
+        d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+
+    private fun micLabel(d: AudioDeviceInfo): String {
+        val base = when (d.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone mic"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET -> "3.5mm mic"
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB-C mic"
+            else -> "Mic"
+        }
+        val name = d.productName?.toString()?.trim().orEmpty()
+        return if (name.isNotEmpty() && d.type != AudioDeviceInfo.TYPE_BUILTIN_MIC) "$base ($name)" else base
+    }
+
+    private fun micName(): String {
+        if (micIndex == 0) {
+            val ext = effectiveMic()
+            return if (ext != null) "AUTO > ${micLabel(ext)}" else "AUTO"
+        }
+        return micDevices.getOrNull(micIndex - 1)?.let { micLabel(it) } ?: "AUTO"
+    }
+
+    /** AUTO prefers a plugged-in USB mic, then a 3.5mm mic, otherwise lets Android choose. */
+    private fun effectiveMic(): AudioDeviceInfo? {
+        if (micIndex > 0) return micDevices.getOrNull(micIndex - 1)
+        return micDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+            ?: micDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+    }
+
+    private fun refreshMics() {
+        val ok = setOf(
+            AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET)
+        micDevices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in ok }
+        if (micIndex > micDevices.size) micIndex = 0
+        refreshHud()
+    }
+
+    private val audioCb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshMics()
+            addedDevices.firstOrNull { isExternalMic(it) }?.let { toast("Mic connected: ${micLabel(it)}") }
+            restartMeter()
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            refreshMics()
+            if (removedDevices.any { isExternalMic(it) }) toast("External mic disconnected")
+            restartMeter()
+        }
+    }
+
+    private fun levelOf(peak: Int): Float {
+        if (peak <= 0) return 0f
+        return ((20.0 * log10(peak / 32768.0) + 60.0) / 60.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun restartMeter() { stopMeter(); startMeter() }
+
+    private fun startMeter() {
+        if (!showMeter || recording || meterThread != null) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        meterRun = true
+        val dev = effectiveMic()
+        meterThread = Thread {
+            var ar: AudioRecord? = null
+            try {
+                val rate = 44100
+                val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                ar = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, max(minBuf, 4096) * 2)
+                if (ar.state != AudioRecord.STATE_INITIALIZED) return@Thread
+                if (dev != null) ar.setPreferredDevice(dev)
+                ar.startRecording()
+                val buf = ShortArray(1024)
+                while (meterRun) {
+                    val n = ar.read(buf, 0, buf.size)
+                    if (n <= 0) continue
+                    var peak = 0
+                    for (i in 0 until n) { val a = abs(buf[i].toInt()); if (a > peak) peak = a }
+                    val lv = levelOf(peak)
+                    ui.post { meterView.push(lv) }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { ar?.stop() } catch (_: Exception) {}
+                try { ar?.release() } catch (_: Exception) {}
+            }
+        }.also { it.start() }
+    }
+
+    private fun stopMeter() {
+        meterRun = false
+        try { meterThread?.join(600) } catch (_: Exception) {}
+        meterThread = null
+    }
+
+    /** While recording, the level comes from the recorder itself (the mic can't be shared). */
+    private val recMeterRunnable = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            val amp = try { recorder?.maxAmplitude ?: 0 } catch (_: Exception) { 0 }
+            if (showMeter) meterView.push(levelOf(amp))
+            ui.postDelayed(this, 50)
+        }
     }
 
     // =====================================================================
